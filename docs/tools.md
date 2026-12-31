@@ -10,7 +10,9 @@
 3. 先用 `pdf_io::resolve_outputs(&paths, req.conflict)` 将本次要写的全部路径解析为最终路径，
    然后写入；不允许先落盘后询问。
 4. 统一经 `pdf_io::save_document` / `write_file` 落盘：先写同目录临时文件再 `rename`，
-   写前复核目标是否仍然不存在（规划与落盘之间可能隔几分钟渲染）。
+   写前复核目标是否仍然不存在（规划与落盘之间可能隔几分钟渲染）。Windows 上若目标或临时
+   文件被外部程序短暂锁定，仅对 `PermissionDenied` / `os error 32` 做约 1.8 秒有界退避；
+   旧目标始终保留到原子替换成功，其他错误立即返回。
 5. 落盘后重新打开产物做断言（`validate::assert_page_count` 等）；断言失败时删除产物并
    返回 `ValidationFailed`。
 
