@@ -647,21 +647,20 @@ impl eframe::App for SparrowApp {
         // right border disappeared under the scroll bar. The base frame stays
         // `central_panel` (theme-aware fill): an empty `Frame::new()` leaves the
         // panel unpainted and the window shows through unblended.
-        let frame = egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin {
-            left: 16,
-            right: 16,
-            top: theme::GAP_M as i8,
-            bottom: theme::GAP_S as i8,
-        });
-        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.heading(self.current.label());
-                ui.add_space(theme::GAP_S);
-                ui.label(egui::RichText::new(self.current.description()).weak());
+        let frame = egui::Frame::new()
+            .fill(theme::window_fill(ui))
+            .inner_margin(egui::Margin {
+                left: 24,
+                right: 24,
+                top: 18,
+                bottom: theme::GAP_S as i8,
             });
-            ui.add_space(theme::GAP_S);
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            tool_header(ui, self.current, self.state(), &view, !self.form.inputs.is_empty());
+            ui.add_space(theme::GAP_M);
 
             egui::ScrollArea::vertical()
+                .id_salt(("tool-content-scroll", self.current))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     self.show_panel(ui);
@@ -709,6 +708,117 @@ impl eframe::App for SparrowApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
+}
+
+/// Tool title, local-processing promise and a workflow readout derived from the
+/// same form/task state that drives the existing execute button.
+fn tool_header(
+    ui: &mut egui::Ui,
+    tool: ToolId,
+    state: &TaskState,
+    view: &panels::PanelView,
+    has_input: bool,
+) {
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(tool.label())
+                .text_style(egui::TextStyle::Heading)
+                .strong(),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            egui::Frame::new()
+                .fill(theme::accent_soft(ui))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new("本地处理 · 文件不上传")
+                            .small()
+                            .color(theme::accent(ui)),
+                    );
+                });
+        });
+    });
+    ui.add_space(theme::GAP_XS);
+    ui.label(egui::RichText::new(tool.description()).color(theme::hint_color(ui)));
+    ui.add_space(theme::GAP_M);
+
+    let done = matches!(state, TaskState::Done { .. });
+    let running = state.is_busy();
+    let (first, second, third) = if done {
+        (2, 2, 2)
+    } else if running || view.can_run {
+        (2, 2, 1)
+    } else if has_input {
+        (2, 1, 0)
+    } else {
+        (1, 0, 0)
+    };
+    egui::Frame::new()
+        .fill(theme::card_fill(ui))
+        .stroke(theme::card_stroke(ui))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
+        .inner_margin(egui::Margin::symmetric(14, 9))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                workflow_step(ui, 1, "添加文件", first);
+                workflow_connector(ui);
+                workflow_step(ui, 2, "调整选项", second);
+                workflow_connector(ui);
+                workflow_step(
+                    ui,
+                    3,
+                    if running {
+                        "正在执行"
+                    } else if done {
+                        "导出完成"
+                    } else {
+                        "执行并导出"
+                    },
+                    third,
+                );
+            });
+        });
+}
+
+/// `phase`: 0 = upcoming, 1 = current, 2 = complete.
+fn workflow_step(ui: &mut egui::Ui, number: u8, label: &str, phase: u8) {
+    let (badge_fill, badge_text, text) = match phase {
+        2 => (
+            theme::accent_soft(ui),
+            theme::accent(ui),
+            ui.visuals().text_color(),
+        ),
+        1 => (
+            theme::accent(ui),
+            theme::on_accent(ui),
+            ui.visuals().text_color(),
+        ),
+        _ => (
+            theme::muted_fill(ui),
+            theme::hint_color(ui),
+            theme::hint_color(ui),
+        ),
+    };
+    let (badge, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+    ui.painter().circle_filled(badge.center(), 11.0, badge_fill);
+    ui.painter().text(
+        badge.center(),
+        egui::Align2::CENTER_CENTER,
+        number.to_string(),
+        egui::FontId::new(11.0, egui::FontFamily::Proportional),
+        badge_text,
+    );
+    let text = egui::RichText::new(label).color(text);
+    ui.label(if phase == 1 { text.strong() } else { text });
+}
+
+fn workflow_connector(ui: &mut egui::Ui) {
+    let (line, _) = ui.allocate_exact_size(egui::vec2(28.0, 22.0), egui::Sense::hover());
+    ui.painter().line_segment(
+        [line.center() - egui::vec2(10.0, 0.0), line.center() + egui::vec2(10.0, 0.0)],
+        theme::hairline(ui),
+    );
 }
 
 fn file_stem(path: &std::path::Path) -> String {
@@ -841,17 +951,17 @@ fn load_icon(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     Some(ctx.load_texture("app_icon", image, egui::TextureOptions::default()))
 }
 
-/// Window-wide spacing and font sizes tuned for the 900x650 default size.
+/// Window-wide spacing and font sizes tuned for the 1080x720 default size.
 fn configure_style(ctx: &egui::Context) {
     use egui::{FontFamily::Proportional, FontId, TextStyle};
 
     ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(6.0, 6.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
-        style.spacing.interact_size = egui::vec2(40.0, 24.0);
+        style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+        style.spacing.button_padding = egui::vec2(11.0, 6.0);
+        style.spacing.interact_size = egui::vec2(40.0, 28.0);
         // Sliders share one width so every option row lines up with the text
         // inputs instead of leaving a 100 pt stub + floating value box.
-        style.spacing.slider_width = 280.0;
+        style.spacing.slider_width = 300.0;
         // Narrow, contrast-tuned scroll bars: the stock 12 pt solid bar read as
         // a second divider inside the sidebar. Floating bars draw over the
         // gutter the panels already leave free, so they never cover a border.
@@ -880,18 +990,36 @@ fn configure_style(ctx: &egui::Context) {
 
         // One corner radius for every built-in control, so hand-styled chrome
         // and stock widgets agree.
-        let radius = egui::CornerRadius::same(6);
+        let radius = egui::CornerRadius::same(7);
         style.visuals.widgets.noninteractive.corner_radius = radius;
         style.visuals.widgets.inactive.corner_radius = radius;
         style.visuals.widgets.hovered.corner_radius = radius;
         style.visuals.widgets.active.corner_radius = radius;
         style.visuals.widgets.open.corner_radius = radius;
 
+        let (window, accent, selection) = if style.visuals.dark_mode {
+            (
+                egui::Color32::from_rgb(0x10, 0x14, 0x17),
+                egui::Color32::from_rgb(0x2D, 0xD4, 0xBF),
+                egui::Color32::from_rgb(0x16, 0x46, 0x43),
+            )
+        } else {
+            (
+                egui::Color32::from_rgb(0xF4, 0xF7, 0xF7),
+                egui::Color32::from_rgb(0x08, 0x7F, 0x73),
+                egui::Color32::from_rgb(0xD8, 0xEF, 0xEB),
+            )
+        };
+        style.visuals.panel_fill = window;
+        style.visuals.window_fill = window;
+        style.visuals.hyperlink_color = accent;
+        style.visuals.selection.bg_fill = selection;
+
         style.text_styles = [
-            (TextStyle::Heading, FontId::new(19.0, Proportional)),
-            (TextStyle::Body, FontId::new(13.5, Proportional)),
+            (TextStyle::Heading, FontId::new(22.0, Proportional)),
+            (TextStyle::Body, FontId::new(14.0, Proportional)),
             (TextStyle::Button, FontId::new(13.5, Proportional)),
-            (TextStyle::Small, FontId::new(11.5, Proportional)),
+            (TextStyle::Small, FontId::new(12.0, Proportional)),
             (
                 TextStyle::Monospace,
                 FontId::new(12.0, egui::FontFamily::Monospace),

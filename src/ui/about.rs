@@ -2,7 +2,7 @@
 //!
 //! Rendered as a modal instead of a thirteenth tool page: the tool list is a
 //! registry of PDF operations and "about" is shell chrome, so it must not take a
-//! slot there. A modal also centres itself and keeps working at the 760x520
+//! slot there. A modal also centres itself and keeps working at the 820x560
 //! minimum window size, where a full page would have to scroll.
 //!
 //! No network code lives here. The project link is handed to
@@ -49,7 +49,7 @@ pub fn show(
     icon: Option<&egui::TextureHandle>,
 ) {
     let screen = ctx.content_rect();
-    // Fit the window instead of assuming a size: at the 760x520 minimum the
+    // Fit the window instead of assuming a size: at the 820x560 minimum the
     // dialog must keep a visible backdrop on both sides, and on a large display
     // it should stay a dialog rather than stretch into a banner.
     let width = (screen.width() - 96.0).clamp(280.0, 420.0);
