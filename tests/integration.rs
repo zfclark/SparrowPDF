@@ -1684,6 +1684,63 @@ fn reorder_preview_order_matches_saved_pdf_pages() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The background preview worker must preserve duplicate pages and request
+/// order, and a bad page request must not poison the persistent font worker.
+#[test]
+fn thumbnail_worker_preserves_order_and_recovers_after_error() {
+    use sparrowpdf::engine::render;
+
+    fn receive(worker: &render::ThumbnailWorker) -> render::ThumbnailBatch {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match worker.try_recv() {
+                Ok(result) => return result,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    assert!(std::time::Instant::now() < deadline, "worker timed out");
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    panic!("preview worker disconnected")
+                }
+            }
+        }
+    }
+
+    let dir = scratch("thumbnail-worker");
+    let pdf = make_marked_pdf(&dir, "pages.pdf", 4);
+    let fonts = render::FontSet::system();
+    let order = [3, 1, 4, 2, 1];
+    let expected = render::render_page_thumbnails(&pdf, None, &order, 100.0, &fonts)
+        .expect("render synchronous oracle");
+    let worker = render::ThumbnailWorker::new(|| {}).expect("start preview worker");
+
+    worker
+        .start(&pdf, None, &order, 100.0)
+        .expect("queue ordered batch");
+    let actual = receive(&worker).expect("render background batch");
+    assert_eq!(actual.len(), expected.len());
+    for ((actual_page, actual), (expected_page, expected)) in actual.iter().zip(&expected) {
+        assert_eq!(actual_page, expected_page);
+        assert_eq!(actual.width, expected.width);
+        assert_eq!(actual.height, expected.height);
+        assert_eq!(actual.data, expected.data);
+    }
+
+    worker
+        .start(&pdf, None, &[99], 100.0)
+        .expect("queue invalid page");
+    let error = receive(&worker).expect_err("missing page must fail");
+    assert!(error.contains("99"), "unexpected error: {error}");
+
+    worker
+        .start(&pdf, None, &[2], 100.0)
+        .expect("worker survives a bad request");
+    let recovered = receive(&worker).expect("render after error");
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].0, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Regression: fills used to drop the wrap-around edge of a closed subpath, so
 /// an axis-aligned `re` had a single crossing edge and never painted; and the
 /// vertical sub-samples were composited one by one, washing solid areas out to

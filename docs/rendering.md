@@ -99,9 +99,11 @@
 
 ## 7. 缩略图与重排预览
 
-`render_page_thumbnails` 负责批量出图；`preview::show_page_order` 按
-`tools::reorder::ordered_pages` 的同一映射渲染输出页序，标签为输出页码。源页缩略图按页号
-缓存，拖动只重排、不重渲染——预览与产物的页码序列由这条共享映射保证一致。
+`render_page_thumbnails` 负责批量出图；`ThumbnailWorker` 在持久后台线程中执行该函数，
+首次字体加载与后续字形缓存均归 worker 所有，完成一批后主动唤醒 UI。`preview::show_page_order`
+按 `tools::reorder::ordered_pages` 的同一映射渲染输出页序，标签为输出页码。源页缩略图按页号
+缓存，拖动只重排、不重渲染——预览与产物的页码序列由这条共享映射保证一致。刷新或密码变更
+会使在途结果失效；过期批次仍会在后台结束，但其像素不会写入新一轮预览。
 
 ## 8. 已知缺口
 

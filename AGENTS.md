@@ -112,7 +112,7 @@ app.rs ─── 应用壳：工具切换、表单状态、输出路径解析、
    │    ├── sidebar.rs   工具导航 + 外观切换 + 关于入口
    │    ├── status.rs    底部操作条（主按钮、进度、结果区）
    │    ├── about.rs     关于弹窗（版本、作者、项目地址）
-   │    ├── preview.rs   缩略图预览（图片与 PDF 页面，逐帧限流渲染）
+   │    ├── preview.rs   缩略图预览（PDF 页持久后台渲染，图片逐帧限流解码）
    │    ├── prefs.rs     外观偏好持久化（%LOCALAPPDATA%\sparrowpdf\ui.pref）
    │    └── panels/      每个工具一个面板文件，与 tools/ 一一对应
    │
@@ -205,7 +205,7 @@ pub trait Tool: Send + Sync {
 
 1. 解析参数 → 尽早失败（`validate`）。
 2. 逐项处理，每步 `check_cancel` + `progress.report`。
-3. **统一经 `pdf_io` 的落盘入口写入，并把 `req.conflict` 一并传入**：`save_document`（文档）与 `write_file_atomic`（已序列化字节）先写同目录临时文件再 `rename`，`write_file` 直接写——常规产出优先用前两个，只有调用方明确接受非原子写时才用 `write_file`（如逐页导出的小文件）。三者都会在写之前再复核一次目标是否存在（`ConflictPolicy::Report` 时直接返回 `OutputExists`）；权限错误由 `write_error_detail` 映射为中文提示。规划与落盘之间可能隔几分钟的渲染，这次复核是防静默覆盖的第二道闸。
+3. **统一经 `pdf_io` 的落盘入口写入，并把 `req.conflict` 一并传入**：`save_document`（文档）与 `write_file_atomic`（已序列化字节）先写同目录临时文件再 `rename`，`write_file` 直接写——常规产出优先用前两个，只有调用方明确接受非原子写时才用 `write_file`（如逐页导出的小文件）。三者都会在写之前再复核一次目标是否存在（`ConflictPolicy::Report` 时直接返回 `OutputExists`）；权限错误由 `write_error_detail` 映射为中文提示。规划与落盘之间可能隔几分钟的渲染，这次复核是防静默覆盖的第二道闸。Windows 外部程序短暂锁定目标或临时文件时，只允许对 `PermissionDenied` / `os error 32` 做约 1.8 秒有界退避；不得删除旧目标为重试让路，其他错误立即返回。
 4. 落盘后**重新打开产物断言**（`validate::assert_page_count` 等）；断言失败要删除产物并返回 `ValidationFailed`。
 5. 不得在工具内部直接 `fs::write` 或 `File::create` 绕过第 3 步。
 

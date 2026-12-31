@@ -4,8 +4,8 @@
 //! * Image inputs: one thumbnail per image, labeled with the output PDF's
 //!   page number (merged images share one label).
 //! * PDF inputs (page operations): one thumbnail per page, rasterized by the
-//!   built-in renderer with a per-frame budget so large documents never
-//!   stall the UI.
+//!   built-in renderer on a persistent background worker in eight-page batches.
+//!   The UI only polls finished batches and uploads their textures.
 //! * Reorder: the same PDF pages, laid out in the order the user is
 //!   composing, labeled with the output page number.
 //!
@@ -25,10 +25,9 @@ const THUMB_H: f32 = 110.0;
 const THUMB_W_MAX: f32 = 96.0;
 /// How many new image thumbnails may be decoded per frame.
 const IMAGE_BUDGET: usize = 3;
-/// How many PDF pages may be rasterized per batch. The rasterizer re-opens the
-/// document for every call, so a bigger batch trades a slightly longer frame
-/// for far fewer full parses on long documents (2 pages per call meant one
-/// re-parse per frame for the whole strip).
+/// How many PDF pages may be rasterized per background batch. The rasterizer
+/// re-opens the document for every call, so a bigger batch trades less frequent
+/// texture updates for fewer full parses on long documents.
 const PDF_BUDGET: usize = 8;
 /// Re-scan folder contents / re-open PDFs every N frames while the preview
 /// is open, so newly added inputs show up without a manual refresh.
@@ -98,6 +97,15 @@ struct Section {
     items: Vec<Item>,
 }
 
+/// The one PDF batch currently on the worker. Only one may exist at a time:
+/// refreshes mark it stale rather than starting competing rasterizers.
+struct ActivePdfRender {
+    path: PathBuf,
+    batch: Vec<u32>,
+    rest: Vec<u32>,
+    stale: bool,
+}
+
 /// Per-session preview state, owned by the app shell.
 pub struct PreviewState {
     /// Expanded / collapsed.
@@ -111,8 +119,10 @@ pub struct PreviewState {
     pdf_password: BTreeMap<PathBuf, Option<String>>,
     /// PDF pages waiting to be rasterized, grouped per file.
     pdf_pending: Vec<(PathBuf, Vec<u32>)>,
-    /// Cached rasterizer fonts (opened from disk once per session).
-    fonts: Option<crate::engine::render::FontSet>,
+    /// Persistent background rasterizer; font discovery and caching live here.
+    pdf_worker: Option<crate::engine::render::ThumbnailWorker>,
+    /// In-flight background batch. Its result is applied only while current.
+    pdf_active: Option<ActivePdfRender>,
     /// Cached folder listings for the folder tool, keyed by the folder list
     /// and the numbering settings (either change invalidates the cache).
     folders_cache: Option<(Vec<PathBuf>, String, Vec<Section>)>,
@@ -128,7 +138,8 @@ impl PreviewState {
             pdf_meta: BTreeMap::new(),
             pdf_password: BTreeMap::new(),
             pdf_pending: Vec::new(),
-            fonts: None,
+            pdf_worker: None,
+            pdf_active: None,
             folders_cache: None,
             frame: 0,
         }
@@ -141,6 +152,9 @@ impl PreviewState {
         self.pdf_meta.clear();
         self.pdf_password.clear();
         self.pdf_pending.clear();
+        if let Some(active) = &mut self.pdf_active {
+            active.stale = true;
+        }
         self.folders_cache = None;
     }
 
@@ -154,6 +168,11 @@ impl PreviewState {
             .retain(|key| !matches!(key, PageKey::PdfPage(queued, _) if queued == path));
         self.textures
             .retain(|key, _| !matches!(key, PageKey::PdfPage(queued, _) if queued == path));
+        if let Some(active) = &mut self.pdf_active {
+            if active.path == path {
+                active.stale = true;
+            }
+        }
     }
 
     /// Page count of `path`, opening the document at most once per password.
@@ -318,8 +337,8 @@ fn merged_page_note(images: &[PathBuf], numbering: Option<&PageNumbering>) -> Op
 }
 
 /// Preview for the page-operation tools: one section per PDF, thumbnails for
-/// every page. Files are opened once and pages are rasterized with a
-/// per-frame budget; encrypted or broken files show a note instead.
+/// every page. Files are opened once and pages are rasterized on a persistent
+/// background worker; encrypted or broken files show a note instead.
 pub fn show_pdf_pages(
     ui: &mut Ui,
     files: &[PathBuf],
@@ -878,34 +897,106 @@ fn decode_thumb(ctx: &egui::Context, path: &Path) -> Thumb {
     Thumb::Ready(handle)
 }
 
-/// Rasterize the next batch of queued PDF pages (one file per frame).
+/// Start or poll the next queued PDF batch without rasterizing on the UI thread.
 fn render_pending_pdf_pages(ctx: egui::Context, state: &mut PreviewState) {
+    if state.pdf_active.is_some() {
+        let outcome = state.pdf_worker.as_ref().map(|worker| worker.try_recv());
+        let Some(outcome) = outcome else {
+            return;
+        };
+        if matches!(outcome, Err(std::sync::mpsc::TryRecvError::Empty)) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            return;
+        }
+        let Some(active) = state.pdf_active.take() else {
+            return;
+        };
+        let result = match outcome {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                state.pdf_worker = None;
+                Err("后台渲染线程意外退出".to_string())
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+        };
+        if !active.stale {
+            apply_pdf_batch(
+                &ctx,
+                state,
+                active.path,
+                active.batch,
+                active.rest,
+                result,
+            );
+        }
+    }
+
     if state.pdf_pending.is_empty() {
         return;
     }
-    if state.fonts.is_none() {
-        state.fonts = Some(crate::engine::render::FontSet::system());
-    }
-    let Some(fonts) = state.fonts.as_ref() else {
-        return;
-    };
 
-    // Process one file per frame: take its queued pages, render up to
-    // PDF_BUDGET of them, re-queue the rest.
+    // Preserve the existing one-file, eight-page batching contract. Only the
+    // execution thread changes; the renderer and its inputs stay identical.
     let index = state.pdf_pending.len() - 1;
     let (path, pages) = state.pdf_pending.swap_remove(index);
     let batch: Vec<u32> = pages.iter().take(PDF_BUDGET).copied().collect();
     let rest: Vec<u32> = pages.iter().skip(PDF_BUDGET).copied().collect();
-    // Encrypted inputs only rasterize with the password the UI collected.
     let password = state.pdf_password.get(&path).cloned().flatten();
 
-    match crate::engine::render::render_page_thumbnails(
-        &path,
-        password.as_deref(),
-        &batch,
-        THUMB_H,
-        fonts,
-    ) {
+    if state.pdf_worker.is_none() {
+        let wake = ctx.clone();
+        match crate::engine::render::ThumbnailWorker::new(move || wake.request_repaint()) {
+            Ok(worker) => state.pdf_worker = Some(worker),
+            Err(err) => {
+                apply_pdf_batch(
+                    &ctx,
+                    state,
+                    path,
+                    batch,
+                    rest,
+                    Err(format!("无法启动后台预览：{err}")),
+                );
+                if !state.pdf_pending.is_empty() {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                }
+                return;
+            }
+        }
+    }
+    let started = state
+        .pdf_worker
+        .as_ref()
+        .map(|worker| worker.start(&path, password, &batch, THUMB_H));
+    match started {
+        Some(Ok(())) => {
+            state.pdf_active = Some(ActivePdfRender {
+                path,
+                batch,
+                rest,
+                stale: false,
+            });
+        }
+        Some(Err(err)) => {
+            state.pdf_worker = None;
+            apply_pdf_batch(&ctx, state, path, batch, rest, Err(err));
+        }
+        None => return,
+    }
+    if state.pdf_active.is_some() || !state.pdf_pending.is_empty() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+}
+
+/// Apply a finished batch to the current preview and queue the remaining pages.
+fn apply_pdf_batch(
+    ctx: &egui::Context,
+    state: &mut PreviewState,
+    path: PathBuf,
+    batch: Vec<u32>,
+    rest: Vec<u32>,
+    result: Result<Vec<(u32, crate::engine::raster::Pixmap)>, String>,
+) {
+    match result {
         Ok(rendered) => {
             for (page, pixmap) in rendered {
                 let handle = ctx.load_texture(
@@ -934,8 +1025,38 @@ fn render_pending_pdf_pages(ctx: egui::Context, state: &mut PreviewState) {
     if !rest.is_empty() {
         state.pdf_pending.push((path, rest));
     }
-    if !state.pdf_pending.is_empty() {
-        // Keep frames coming so the strip fills in without user input.
-        ctx.request_repaint();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn active(path: &str) -> ActivePdfRender {
+        ActivePdfRender {
+            path: PathBuf::from(path),
+            batch: vec![1, 2],
+            rest: vec![3, 4],
+            stale: false,
+        }
+    }
+
+    #[test]
+    fn refresh_invalidates_inflight_result_without_spawning_a_competitor() {
+        let mut state = PreviewState::new();
+        state.pdf_active = Some(active("old.pdf"));
+        state.clear();
+        assert!(state.pdf_active.as_ref().is_some_and(|job| job.stale));
+        assert!(state.pdf_pending.is_empty());
+        assert!(state.pdf_worker.is_none());
+    }
+
+    #[test]
+    fn password_change_stales_only_the_matching_pdf_batch() {
+        let mut state = PreviewState::new();
+        state.pdf_active = Some(active("current.pdf"));
+        state.forget_pdf(Path::new("other.pdf"));
+        assert!(!state.pdf_active.as_ref().is_some_and(|job| job.stale));
+        state.forget_pdf(Path::new("current.pdf"));
+        assert!(state.pdf_active.as_ref().is_some_and(|job| job.stale));
     }
 }

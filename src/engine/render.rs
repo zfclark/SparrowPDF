@@ -13,7 +13,9 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::mpsc;
 
 use lopdf::{Document, Object, ObjectId};
 
@@ -223,6 +225,84 @@ pub fn render_page_thumbnails(
         out.push((page, pixmap));
     }
     Ok(out)
+}
+
+/// Result of one background thumbnail batch.
+pub type ThumbnailBatch = Result<Vec<(u32, Pixmap)>, String>;
+
+struct ThumbnailRequest {
+    path: PathBuf,
+    password: Option<String>,
+    pages: Vec<u32>,
+    height_px: f32,
+}
+
+/// One persistent worker for all PDF thumbnail batches in a preview session.
+///
+/// Requests and results are poll-based: the UI never waits for the worker or
+/// holds a lock while a page is rasterized. Font discovery and caching live on
+/// the worker, so neither the first nor a later batch initializes fonts on the
+/// UI thread.
+pub struct ThumbnailWorker {
+    requests: mpsc::Sender<ThumbnailRequest>,
+    responses: mpsc::Receiver<ThumbnailBatch>,
+}
+
+impl ThumbnailWorker {
+    /// Start the worker. `notify` runs after every completed batch so an event
+    /// loop can wake immediately instead of waiting for its next polling tick.
+    pub fn new<F>(notify: F) -> std::io::Result<Self>
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        let (request_tx, request_rx) = mpsc::channel::<ThumbnailRequest>();
+        let (response_tx, response_rx) = mpsc::channel::<ThumbnailBatch>();
+        std::thread::Builder::new()
+            .name("sparrow-pdf-preview".into())
+            .spawn(move || {
+                let mut fonts = None;
+                while let Ok(request) = request_rx.recv() {
+                    let fonts = fonts.get_or_insert_with(FontSet::system);
+                    let result = render_page_thumbnails(
+                        &request.path,
+                        request.password.as_deref(),
+                        &request.pages,
+                        request.height_px,
+                        fonts,
+                    );
+                    if response_tx.send(result).is_err() {
+                        break;
+                    }
+                    notify();
+                }
+            })?;
+        Ok(Self {
+            requests: request_tx,
+            responses: response_rx,
+        })
+    }
+
+    /// Queue one batch. The preview shell permits only one outstanding request.
+    pub fn start(
+        &self,
+        path: &std::path::Path,
+        password: Option<String>,
+        pages: &[u32],
+        height_px: f32,
+    ) -> Result<(), String> {
+        self.requests
+            .send(ThumbnailRequest {
+                path: path.to_path_buf(),
+                password,
+                pages: pages.to_vec(),
+                height_px,
+            })
+            .map_err(|_| "后台预览线程已退出".to_string())
+    }
+
+    pub fn try_recv(&self) -> Result<ThumbnailBatch, mpsc::TryRecvError> {
+        self.responses.try_recv()
+    }
 }
 
 /// Render one page to an RGBA pixmap at `dpi`.
