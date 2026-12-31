@@ -13,7 +13,7 @@ app.rs ─── 应用壳：工具切换、表单状态、输出路径解析、
    │    ├── status.rs    底部操作条（主按钮、进度、结果区）
    │    ├── about.rs     关于弹窗（版本、系统与 CPU、作者、项目地址）
    │    ├── conflict.rs  同名文件模态提问
-   │    ├── preview.rs   缩略图预览（图片与 PDF 页面，逐帧限流渲染）
+   │    ├── preview.rs   缩略图预览（PDF 页持久后台渲染，图片逐帧限流解码）
    │    ├── prefs.rs     外观偏好持久化（%LOCALAPPDATA%\sparrowpdf\ui.pref）
    │    └── panels/      每个工具一个面板文件，与 tools/ 一一对应
    │
@@ -63,8 +63,8 @@ app.rs ─── 应用壳：工具切换、表单状态、输出路径解析、
 ```
 
 跨线程只有三样东西：`Progress`（进度回传，内部限幅 0~1）、`CancelFlag`
-（`Arc<AtomicBool>`）、`ToolOutcome`。UI 线程不做解码与光栅化，大文档一律走 worker，
-预览按帧预算渲染。
+（`Arc<AtomicBool>`）、`ToolOutcome`。UI 线程不做工具解码与光栅化，大文档一律走 worker；
+PDF 缩略图另由持久预览 worker 按批渲染，图片缩略图仍按帧预算解码。
 
 ## 3. 平台集成
 

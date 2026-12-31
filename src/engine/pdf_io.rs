@@ -201,13 +201,49 @@ fn create_parent(path: &Path) -> Result<(), ToolError> {
 /// into data loss: the user's previous file was gone and the new one still did
 /// not arrive, which breaks the atomic-write contract in AGENTS 3.3.
 fn commit_temp(path: &Path, tmp: &Path) -> Result<(), ToolError> {
-    fs::rename(tmp, path).map_err(|e| {
-        let _ = fs::remove_file(tmp);
-        ToolError::WriteFailed {
-            path: path.to_path_buf(),
-            detail: write_error_detail(&e),
+    // Windows search indexers and virus scanners can briefly deny the rename
+    // immediately after the temp file is closed. Only the two explicit lock /
+    // sharing errors are retried; the old target is never deleted to make room
+    // new one, and every other failure returns immediately.
+    #[cfg(windows)]
+    const RETRY_DELAYS: &[std::time::Duration] = &[
+        std::time::Duration::from_millis(10),
+        std::time::Duration::from_millis(20),
+        std::time::Duration::from_millis(40),
+        std::time::Duration::from_millis(80),
+        std::time::Duration::from_millis(160),
+        std::time::Duration::from_millis(250),
+        std::time::Duration::from_millis(250),
+        std::time::Duration::from_millis(250),
+        std::time::Duration::from_millis(250),
+        std::time::Duration::from_millis(250),
+        std::time::Duration::from_millis(250),
+        std::time::Duration::from_millis(250),
+    ];
+    #[cfg(windows)]
+    let mut retries = 0;
+
+    loop {
+        match fs::rename(tmp, path) {
+            Ok(()) => return Ok(()),
+            #[cfg(windows)]
+            Err(err)
+                if (err.kind() == std::io::ErrorKind::PermissionDenied
+                    || err.raw_os_error() == Some(32))
+                    && retries < RETRY_DELAYS.len() =>
+            {
+                std::thread::sleep(RETRY_DELAYS[retries]);
+                retries += 1;
+            }
+            Err(err) => {
+                let _ = fs::remove_file(tmp);
+                return Err(ToolError::WriteFailed {
+                    path: path.to_path_buf(),
+                    detail: write_error_detail(&err),
+                });
+            }
         }
-    })
+    }
 }
 
 /// A temp path next to `path`, so the final rename stays on the same volume.
@@ -678,6 +714,39 @@ mod tests {
             1,
             "no .sparrowtmp may be left behind"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A short-lived Windows file lock is resolved by the bounded retry, not
+    /// by deleting the old artifact or weakening the final error path.
+    #[cfg(windows)]
+    #[test]
+    fn atomic_write_retries_short_lived_target_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = scratch("commit-transient-lock");
+        let target = dir.join("out.pdf");
+        fs::write(&target, b"old").unwrap();
+        let blocker = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&target)
+            .expect("lock the old target");
+        let started = std::time::Instant::now();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            drop(blocker);
+        });
+
+        write_file_atomic(&target, b"new", ConflictPolicy::Overwrite)
+            .expect("rename succeeds after the lock is released");
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(50),
+            "the test must prove the lock delayed the first commit"
+        );
+        releaser.join().expect("release thread");
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert!(!temp_sibling(&target).exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

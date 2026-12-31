@@ -15,7 +15,7 @@ mod version;
 use eframe::egui;
 
 const WINDOW_TITLE: &str = "轻雀 PDF";
-const INITIAL_SIZE: [f32; 2] = [900.0, 650.0];
+const INITIAL_SIZE: [f32; 2] = [1080.0, 720.0];
 
 fn window_icon() -> Option<egui::IconData> {
     let img = image::load_from_memory(app::ICON_PNG).ok()?;
@@ -32,7 +32,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title(WINDOW_TITLE)
             .with_inner_size(INITIAL_SIZE)
-            .with_min_inner_size([760.0, 520.0])
+            .with_min_inner_size([820.0, 560.0])
             .with_drag_and_drop(true)
             .with_icon(window_icon().expect("embedded launcher icon must decode")),
         renderer: eframe::Renderer::Glow,

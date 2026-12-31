@@ -11,14 +11,11 @@ use crate::ui::theme::{
     self, accent, hover_fill, lerp_color, painted_font, row_text_color, SIDEBAR_ROW_H,
 };
 
-/// Sidebar width in logical points; sized so 900x650 never scrolls.
-const WIDTH: f32 = 204.0;
+/// Sidebar width in logical points; roomy enough for labels without wasting the workspace.
+const WIDTH: f32 = 220.0;
 
-/// Height of the About entry in the footer.
-///
-/// 26 pt keeps it shorter than a tool row: it is shell chrome, not a tool, and
-/// the footer has to keep all 14 tools above the fold at the default window.
-const ABOUT_ROW_H: f32 = 26.0;
+/// Height of the About entry in the footer. Two lines keep the full version visible.
+const ABOUT_ROW_H: f32 = 44.0;
 
 /// What the sidebar produced this frame.
 #[derive(Debug, Default)]
@@ -40,16 +37,22 @@ pub fn show(
 ) -> SidebarOutput {
     let mut output = SidebarOutput::default();
 
+    let sidebar_frame = egui::Frame::new()
+        .fill(theme::sidebar_fill(ui))
+        .inner_margin(egui::Margin::symmetric(12, 0));
     egui::Panel::left("sparrow_sidebar")
         .resizable(false)
         .exact_size(WIDTH)
+        .frame(sidebar_frame)
         .show(ui, |ui| {
             // The footer is declared first, as a bottom panel: it reserves its
             // own space so the tool list (which fills the rest) can never push
             // it out of view.
-            egui::Panel::bottom("sparrow_sidebar_footer").show(ui, |ui| {
-                footer(ui, dark, &mut output);
-            });
+            egui::Panel::bottom("sparrow_sidebar_footer")
+                .frame(egui::Frame::new().fill(theme::sidebar_fill(ui)))
+                .show(ui, |ui| {
+                    footer(ui, dark, &mut output);
+                });
 
             app_header(ui, icon);
             ui.add_space(theme::GAP_XS);
@@ -135,18 +138,16 @@ fn about_row(ui: &mut Ui) -> bool {
         row_text_color(ui)
     };
     ui.painter().text(
-        rect.left_center() + vec2(10.0, 0.5),
+        rect.left_center() + vec2(10.0, -8.0),
         egui::Align2::LEFT_CENTER,
-        "关于",
+        "关于与隐私",
         FontId::new(12.5, FontFamily::Proportional),
         color,
     );
-    // The full five-position version does not fit next to a longer label, so the
-    // entry is labelled "关于" and the version takes the right edge: it is the
-    // first thing support asks for.
+    // Keep the complete five-position version visible for support requests.
     ui.painter().text(
-        rect.right_center() + vec2(-10.0, 0.5),
-        egui::Align2::RIGHT_CENTER,
+        rect.left_center() + vec2(10.0, 10.0),
+        egui::Align2::LEFT_CENTER,
         crate::version::display(),
         FontId::new(10.5, FontFamily::Proportional),
         ui.visuals().weak_text_color(),
@@ -158,24 +159,28 @@ fn about_row(ui: &mut Ui) -> bool {
     response.clicked()
 }
 
-/// App badge: icon plus wordmark, on one row.
+/// App badge: icon, wordmark and a short product promise.
 fn app_header(ui: &mut Ui, icon: Option<&egui::TextureHandle>) {
-    ui.add_space(theme::GAP_S);
+    ui.add_space(theme::GAP_M);
     ui.horizontal(|ui| {
         if let Some(texture) = icon {
             ui.add(
                 egui::Image::from_texture(texture)
-                    .fit_to_exact_size(vec2(30.0, 30.0))
-                    .corner_radius(CornerRadius::same(7)),
+                    .fit_to_exact_size(vec2(38.0, 38.0))
+                    .corner_radius(CornerRadius::same(10)),
             );
             ui.add_space(theme::GAP_S);
         }
-        ui.label(
-            egui::RichText::new("轻雀 PDF")
-                .strong()
-                .text_style(egui::TextStyle::Heading),
-        );
+        ui.vertical(|ui| {
+            ui.label(
+                egui::RichText::new("轻雀 PDF")
+                    .strong()
+                    .text_style(egui::TextStyle::Heading),
+            );
+            ui.label(egui::RichText::new("本地 PDF 工具箱").small().weak());
+        });
     });
+    ui.add_space(theme::GAP_XS);
 }
 
 fn group_header(ui: &mut Ui, group: ToolGroup) {
@@ -195,7 +200,7 @@ fn tool_row(ui: &mut Ui, tool: ToolId, active: bool) -> bool {
 
     if active || response.hovered() {
         let fill = if active {
-            accent(ui).gamma_multiply(0.10 + 0.06 * t)
+            theme::accent_soft(ui)
         } else {
             hover_fill(ui)
         };
@@ -218,7 +223,17 @@ fn tool_row(ui: &mut Ui, tool: ToolId, active: bool) -> bool {
     } else {
         row_text_color(ui)
     };
-    let text_pos = rect.left_center() + vec2(14.0, 0.5);
+    let marker = rect.left_center() + vec2(13.0, 0.5);
+    ui.painter().circle_filled(
+        marker,
+        2.5,
+        if active {
+            accent(ui)
+        } else {
+            ui.visuals().weak_text_color().gamma_multiply(0.55)
+        },
+    );
+    let text_pos = rect.left_center() + vec2(24.0, 0.5);
     ui.painter().text(
         text_pos,
         egui::Align2::LEFT_CENTER,

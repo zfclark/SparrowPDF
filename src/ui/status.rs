@@ -19,14 +19,15 @@ pub fn show(
 ) -> PanelAction {
     let mut action = PanelAction::None;
 
-    // Same lateral gutter as the content column, so the result banner and the
-    // action row line up with the cards instead of running to the divider.
-    let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin {
-        left: theme::GAP_M as i8 + 4,
-        right: theme::GAP_M as i8 + 4,
-        top: theme::GAP_XS as i8,
-        bottom: theme::GAP_XS as i8,
-    });
+    // Match the content gutter and give the sticky region its own quiet surface.
+    let frame = egui::Frame::side_top_panel(ui.style())
+        .fill(theme::card_fill(ui))
+        .inner_margin(egui::Margin {
+            left: 24,
+            right: 24,
+            top: 8,
+            bottom: 10,
+        });
 
     egui::Panel::bottom("sparrow_bottom")
         .frame(frame)
@@ -35,82 +36,75 @@ pub fn show(
                 action = PanelAction::RetryInDocuments;
             }
 
-            // Hairline between the content above and the action row.
             let rect = ui.available_rect_before_wrap();
             ui.painter()
                 .hline(rect.x_range(), rect.top(), theme::hairline(ui));
             ui.add_space(theme::GAP_S);
 
             ui.horizontal(|ui| {
-                ui.add_space(theme::GAP_XS);
                 theme::status_dot(ui, dot_color(ui, state));
-                ui.add_space(theme::GAP_XS);
                 ui.label(RichText::new(state_label(state)).strong());
 
-                match state {
-                    TaskState::Running { progress, message } => {
-                        ui.add_space(theme::GAP_S);
-                        ui.add(
-                            egui::ProgressBar::new(*progress)
-                                .desired_width(120.0)
-                                .show_percentage(),
-                        );
-                        ui.add_space(theme::GAP_XS);
-                        ui.label(RichText::new(message).weak());
-                    }
-                    // A task running under another tool: keep the bar honest about
-                    // why this panel cannot start.
-                    _ if busy_elsewhere.is_some() => {
-                        ui.add_space(theme::GAP_S);
-                        ui.label(
-                            RichText::new(format!(
-                                "「{}」处理中，完成后可执行",
-                                busy_elsewhere.map(|t| t.label()).unwrap_or_default()
-                            ))
-                            .small()
-                            .weak(),
-                        );
-                    }
-                    _ => {}
+                if let TaskState::Running { progress, message } = state {
+                    ui.add_space(theme::GAP_S);
+                    ui.add(
+                        egui::ProgressBar::new(*progress)
+                            .desired_width(140.0)
+                            .show_percentage(),
+                    );
+                    ui.add_sized(
+                        [120.0, 24.0],
+                        egui::Label::new(RichText::new(message).color(theme::hint_color(ui)))
+                            .truncate(),
+                    );
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let busy = state.is_busy();
                     let clickable = !busy && busy_elsewhere.is_none() && view.can_run;
-                    if theme::primary_button(ui, "执行", clickable).clicked() && clickable {
+                    if theme::primary_button(ui, "开始执行", clickable).clicked() && clickable {
                         action = PanelAction::Run;
                     }
-                    // A task started from another tool is still cancellable from
-                    // here: switching tools used to hide the only way to stop it.
+                    // A task started from another tool remains cancellable here.
                     if busy || busy_elsewhere.is_some() {
                         if theme::button(ui, "取消").clicked() {
                             action = PanelAction::Cancel;
                         }
-                        ui.add_space(theme::GAP_XS);
                         ui.spinner();
-                    } else if !view.can_run {
-                        ui.label(RichText::new(view.hint).weak());
+                    }
+                });
+            });
+
+            let show_guidance = busy_elsewhere.is_some()
+                || (!state.is_busy() && !view.can_run)
+                || session_conflict.is_some();
+            if show_guidance {
+                ui.add_space(theme::GAP_XS);
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(running) = busy_elsewhere {
+                        theme::hint(
+                            ui,
+                            &format!("「{}」处理中，完成后可执行当前工具", running.label()),
+                        );
+                    } else if !state.is_busy() && !view.can_run {
+                        theme::hint(ui, view.hint);
                     }
 
-                    // "本次后续均执行此操作" outlives the dialog, so the bar
-                    // says what the session is committed to and offers a way
-                    // back without restarting the app.
                     if let Some(policy) = session_conflict {
+                        ui.label(
+                            RichText::new(format!("同名文件：{}", conflict_label(policy)))
+                                .small()
+                                .color(theme::hint_color(ui)),
+                        );
                         if theme::small_button(ui, "重置")
                             .on_hover_text("恢复为「每次都询问」")
                             .clicked()
                         {
                             action = PanelAction::ClearConflictPolicy;
                         }
-                        ui.label(
-                            RichText::new(format!("同名文件：{}", conflict_label(policy)))
-                                .small()
-                                .weak(),
-                        );
                     }
                 });
-            });
-            ui.add_space(theme::GAP_S);
+            }
         });
 
     action

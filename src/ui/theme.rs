@@ -13,12 +13,54 @@ use crate::model::{TaskState, ToolError};
 // ------------------------------------------------------------------ palette
 
 /// The single accent color: selection, active state, primary action.
+/// Teal ties the chrome to the launcher icon instead of mixing two brand colors.
 pub fn accent(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
-        Color32::from_rgb(0x0A, 0x84, 0xFF)
+        Color32::from_rgb(0x2D, 0xD4, 0xBF)
     } else {
-        Color32::from_rgb(0x00, 0x7A, 0xFF)
+        Color32::from_rgb(0x08, 0x7F, 0x73)
     }
+}
+
+/// Foreground with reliable contrast on top of [`accent`].
+pub fn on_accent(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(0x06, 0x2C, 0x28)
+    } else {
+        Color32::WHITE
+    }
+}
+
+/// Main workspace background.
+pub fn window_fill(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(0x10, 0x14, 0x17)
+    } else {
+        Color32::from_rgb(0xF4, 0xF7, 0xF7)
+    }
+}
+
+/// Navigation background, distinct from both the workspace and cards.
+pub fn sidebar_fill(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(0x15, 0x1B, 0x1E)
+    } else {
+        Color32::from_rgb(0xED, 0xF2, 0xF2)
+    }
+}
+
+/// Quiet inset surface for inputs, drop zones and secondary buttons.
+pub fn subtle_fill(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(0x20, 0x28, 0x2B)
+    } else {
+        Color32::from_rgb(0xF1, 0xF6, 0xF5)
+    }
+}
+
+/// Low-emphasis accent surface for current workflow and local-processing badge.
+pub fn accent_soft(ui: &Ui) -> Color32 {
+    lerp_color(sidebar_fill(ui), accent(ui), if ui.visuals().dark_mode { 0.20 } else { 0.10 })
 }
 
 /// Success, as text / icon color (contrast-tuned per theme).
@@ -51,7 +93,7 @@ pub fn danger(ui: &Ui) -> Color32 {
 /// Card surface: one step off the window background.
 pub fn card_fill(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
-        Color32::from_gray(26)
+        Color32::from_rgb(0x1B, 0x21, 0x24)
     } else {
         Color32::WHITE
     }
@@ -98,30 +140,30 @@ pub const GAP_S: f32 = 8.0;
 pub const GAP_M: f32 = 12.0;
 
 /// Inner padding of a card.
-pub const CARD_PAD: f32 = 12.0;
+pub const CARD_PAD: f32 = 16.0;
 /// Corner radius of cards and the drop zone.
-pub const RADIUS_CARD: u8 = 8;
+pub const RADIUS_CARD: u8 = 12;
 /// Corner radius of buttons, rows and other controls.
-pub const RADIUS_CTRL: u8 = 6;
+pub const RADIUS_CTRL: u8 = 7;
 
 /// Label column width in field rows, so all forms align.
-pub const LABEL_W: f32 = 76.0;
+pub const LABEL_W: f32 = 88.0;
 /// Height of one form row.
-pub const ROW_H: f32 = 26.0;
+pub const ROW_H: f32 = 30.0;
 /// Height of standard buttons.
-pub const CONTROL_H: f32 = 28.0;
+pub const CONTROL_H: f32 = 30.0;
 /// Height of the primary action button.
-pub const PRIMARY_H: f32 = 32.0;
+pub const PRIMARY_H: f32 = 36.0;
 /// Height of the empty-input drop zone.
-pub const DROP_H: f32 = 64.0;
+pub const DROP_H: f32 = 88.0;
 /// Minimum width of text / password inputs (narrow windows).
 pub const INPUT_MIN_W: f32 = 160.0;
 /// Upper bound so inputs don't stretch absurdly wide; within these bounds the
 /// input fills the remaining form row, which keeps placeholder text fully
 /// visible instead of being cut off with an ellipsis.
-pub const INPUT_MAX_W: f32 = 340.0;
+pub const INPUT_MAX_W: f32 = 420.0;
 /// Standard width of numeric (drag) inputs.
-pub const NUMBER_W: f32 = 72.0;
+pub const NUMBER_W: f32 = 76.0;
 
 /// Width for a text input on the current form row.
 fn input_width(ui: &Ui) -> f32 {
@@ -140,12 +182,23 @@ pub fn card(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui)) {
         .fill(card_fill(ui))
         .stroke(card_stroke(ui))
         .corner_radius(CornerRadius::same(RADIUS_CARD))
-        .inner_margin(Margin::symmetric(CARD_PAD as i8, 10))
-        .outer_margin(Margin::symmetric(0, 5))
+        .inner_margin(Margin::symmetric(CARD_PAD as i8, 13))
+        .outer_margin(Margin::symmetric(0, 6))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(title).small().weak());
-            ui.add_space(GAP_XS);
+            ui.horizontal(|ui| {
+                let (mark, _) = ui.allocate_exact_size(
+                    vec2(3.0, 15.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(
+                    mark,
+                    CornerRadius::same(2),
+                    accent(ui),
+                );
+                ui.label(RichText::new(title).strong());
+            });
+            ui.add_space(GAP_S);
             add_contents(ui);
         });
 }
@@ -165,7 +218,7 @@ pub fn muted_fill(ui: &Ui) -> Color32 {
 /// explicit fill would otherwise ignore egui's disabled visuals entirely.
 pub fn primary_button(ui: &mut Ui, text: &str, active: bool) -> egui::Response {
     let (fill, fg) = if active {
-        (accent(ui), Color32::WHITE)
+        (accent(ui), on_accent(ui))
     } else {
         (
             muted_fill(ui),
@@ -173,7 +226,7 @@ pub fn primary_button(ui: &mut Ui, text: &str, active: bool) -> egui::Response {
         )
     };
     ui.add_sized(
-        vec2(96.0, PRIMARY_H),
+        vec2(112.0, PRIMARY_H),
         egui::Button::new(RichText::new(text).color(fg).text_style(TextStyle::Button))
             .fill(fill)
             .corner_radius(CornerRadius::same(RADIUS_CTRL)),
@@ -184,6 +237,8 @@ pub fn primary_button(ui: &mut Ui, text: &str, active: bool) -> egui::Response {
 pub fn button(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(
         egui::Button::new(text)
+            .fill(subtle_fill(ui))
+            .stroke(card_stroke(ui))
             .corner_radius(CornerRadius::same(RADIUS_CTRL))
             .min_size(vec2(0.0, CONTROL_H)),
     )
@@ -289,15 +344,15 @@ pub fn hint_color(ui: &Ui) -> Color32 {
 fn input_colors(dark: bool) -> (Color32, Color32, Color32) {
     if dark {
         (
-            Color32::from_gray(18),
+            Color32::from_rgb(0x12, 0x18, 0x1B),
             Color32::from_gray(72),
-            Color32::from_rgb(0x0A, 0x84, 0xFF),
+            Color32::from_rgb(0x2D, 0xD4, 0xBF),
         )
     } else {
         (
-            Color32::from_rgb(0xF5, 0xF5, 0xF8),
-            Color32::from_rgb(0xB4, 0xB4, 0xBC),
-            Color32::from_rgb(0x00, 0x7A, 0xFF),
+            Color32::from_rgb(0xF4, 0xF7, 0xF7),
+            Color32::from_rgb(0xC4, 0xD1, 0xD0),
+            Color32::from_rgb(0x08, 0x7F, 0x73),
         )
     }
 }
@@ -385,10 +440,28 @@ pub fn drop_zone(ui: &mut Ui, text: &str) {
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), DROP_H), egui::Sense::hover());
     let painter = ui.painter();
-    let color = ui.visuals().weak_text_color().gamma_multiply(0.7);
-    dashed_rounded_rect(painter, rect, RADIUS_CARD as f32, color);
+    painter.rect_filled(rect, CornerRadius::same(RADIUS_CARD), subtle_fill(ui));
+    let color = hint_color(ui);
+    dashed_rounded_rect(
+        painter,
+        rect,
+        RADIUS_CARD as f32,
+        accent(ui).gamma_multiply(0.65),
+    );
+    let badge = egui::Rect::from_center_size(
+        rect.center() + vec2(0.0, -15.0),
+        vec2(24.0, 24.0),
+    );
+    painter.circle_filled(badge.center(), 12.0, accent_soft(ui));
     painter.text(
-        rect.center(),
+        badge.center(),
+        egui::Align2::CENTER_CENTER,
+        "+",
+        FontId::new(18.0, FontFamily::Proportional),
+        accent(ui),
+    );
+    painter.text(
+        rect.center() + vec2(0.0, 19.0),
         egui::Align2::CENTER_CENTER,
         text,
         FontId::new(12.5, FontFamily::Proportional),
@@ -581,10 +654,10 @@ pub fn result_area(ui: &mut Ui, state: &TaskState) -> ResultAction {
 
 fn tinted_card(ui: &mut Ui, tint: Color32, add_contents: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
-        .fill(tint.gamma_multiply(0.10))
-        .stroke(Stroke::new(1.0, tint.gamma_multiply(0.35)))
+        .fill(lerp_color(card_fill(ui), tint, 0.08))
+        .stroke(Stroke::new(1.0, lerp_color(card_fill(ui), tint, 0.35)))
         .corner_radius(CornerRadius::same(RADIUS_CARD))
-        .inner_margin(Margin::symmetric(CARD_PAD as i8, 8))
+        .inner_margin(Margin::symmetric(CARD_PAD as i8, 10))
         .outer_margin(Margin::symmetric(0, 5))
         .show(ui, |ui| {
             // Same width rule as `card`: the result banner spans the bar
@@ -646,11 +719,9 @@ pub fn open_url(url: &str) -> Result<(), std::io::Error> {
     Ok(())
 }
 
-/// Row height shared by sidebar entries and list rows.
-///
-/// 26 pt (not 28) is what lets all 12 tools plus the five group captions fit
-/// the 650 pt default window without scrolling.
-pub const SIDEBAR_ROW_H: f32 = 25.0;
+/// Row height shared by sidebar entries and list rows. The footer reserves its
+/// own space and the navigation scrolls on shorter windows.
+pub const SIDEBAR_ROW_H: f32 = 27.0;
 
 /// Font used for manually painted text.
 pub fn painted_font(ui: &Ui) -> FontId {
